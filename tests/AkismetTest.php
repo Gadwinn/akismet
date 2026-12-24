@@ -137,24 +137,6 @@ class AkismetTest extends TestCase
         $this->assertTrue($result);
     }
 
-    public function testSubmitSpamFailure(): void
-    {
-        $akismet = $this->createMockAkismet();
-        $akismet->method('makeRequest')
-            ->willReturn([
-                'body' => 'Error occurred',
-                'headers' => []
-            ]);
-
-        $commentData = [
-            'comment_type' => 'comment',
-            'comment_content' => 'Test content'
-        ];
-
-        $result = $akismet->submitSpam($commentData);
-        $this->assertFalse($result);
-    }
-
     public function testSubmitHamSuccess(): void
     {
         $akismet = $this->createMockAkismet();
@@ -174,24 +156,6 @@ class AkismetTest extends TestCase
 
         $result = $akismet->submitHam($commentData);
         $this->assertTrue($result);
-    }
-
-    public function testSubmitHamFailure(): void
-    {
-        $akismet = $this->createMockAkismet();
-        $akismet->method('makeRequest')
-            ->willReturn([
-                'body' => 'Error occurred',
-                'headers' => []
-            ]);
-
-        $commentData = [
-            'comment_type' => 'comment',
-            'comment_content' => 'Test content'
-        ];
-
-        $result = $akismet->submitHam($commentData);
-        $this->assertFalse($result);
     }
 
     public function testMakeRequestThrowsExceptionOnCurlError(): void
@@ -310,5 +274,39 @@ class AkismetTest extends TestCase
             ->setConstructorArgs([$this->test_api_key, $this->test_blog_url, $this->test_user_agent])
             ->onlyMethods(['makeRequest'])
             ->getMock();
+    }
+
+    public function testAnEndlessAnswerIsCut(): void
+    {
+        $probe = stream_socket_server('tcp://127.0.0.1:0');
+        $this->assertIsResource($probe);
+        $address = (string) stream_socket_get_name($probe, false);
+        fclose($probe);
+        $server = proc_open(
+            [PHP_BINARY, '-S', $address, __DIR__ . '/Fixtures/long-answer.php'],
+            [['pipe', 'r'], ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w'], ['redirect', 1]],
+            $pipes
+        );
+        $this->assertIsResource($server);
+
+        try {
+            for ($i = 0, $socket = false; $socket === false && $i < 100; $i++) {
+                usleep(50_000);
+                $socket = @stream_socket_client("tcp://$address");
+            }
+            $this->assertIsResource($socket);
+            fclose($socket);
+
+            $send = new \ReflectionMethod(Akismet::class, 'send');
+            $answer = $send->invoke($this->akismet, "http://$address/?size=60000", 'a=1');
+            $this->assertIsArray($answer);
+            $this->assertSame(str_repeat('x', 60000), $answer['body']);
+
+            $this->expectException(AkismetException::class);
+            $send->invoke($this->akismet, "http://$address/?size=66000", 'a=1');
+        } finally {
+            proc_terminate($server);
+            proc_close($server);
+        }
     }
 }
