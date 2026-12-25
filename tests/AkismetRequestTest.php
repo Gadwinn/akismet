@@ -6,8 +6,8 @@ namespace G\Akismet\Tests;
 
 use G\Akismet\Akismet;
 use G\Akismet\AkismetException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-
 /**
  * Exercises the whole request pipeline with a canned HTTP answer:
  * only the network call itself is replaced.
@@ -105,7 +105,9 @@ final class AkismetRequestTest extends TestCase
     public function testSubmissionSucceedsOnlyOnTheThanksMessage(): void
     {
         self::assertTrue($this->client(200, 'Thanks for making the web a better place.')->submitSpam([]));
-        self::assertFalse($this->client(200, 'false')->submitHam([]));
+
+        $this->expectException(AkismetException::class);
+        $this->client(200, 'invalid')->submitHam([]);
     }
 
     public function testHttpErrorCarriesStatusDebugHelpAndAlert(): void
@@ -144,5 +146,69 @@ final class AkismetRequestTest extends TestCase
         $previous = new \Error('low level');
 
         self::assertSame($previous, (new AkismetException('failed', 0, $previous))->getPrevious());
+    }
+
+    /**
+     * @param \Closure(Akismet): mixed $call
+     */
+    #[DataProvider('answerOfAnotherEndpointProvider')]
+    public function testAnAnswerMeantForAnotherEndpointIsAnError(string $body, \Closure $call): void
+    {
+        $this->expectException(AkismetException::class);
+
+        $call($this->client(200, $body));
+    }
+
+    /** @return iterable<string, array{string, \Closure(Akismet): mixed}> */
+    public static function answerOfAnotherEndpointProvider(): iterable
+    {
+        $check = static fn (Akismet $akismet) => $akismet->checkComment([]);
+
+        yield 'refused key read as ham' => ['invalid', $check];
+        yield 'valid' => ['valid', $check];
+        yield 'thanks' => ['Thanks for making the web a better place.', $check];
+        yield 'empty' => ['', $check];
+        yield 'text holding the thanks' => [
+            'Error: no Thanks for making the web a better place.',
+            static fn (Akismet $akismet) => $akismet->submitSpam([]),
+        ];
+        yield 'key check' => ['true', static fn (Akismet $akismet) => $akismet->verifyKey()];
+    }
+
+    public function testTheKeyIsNeverDisclosed(): void
+    {
+        $client = $this->client(200, str_repeat('x', 100_000));
+        // The arguments are left out of the traces by the php.ini of production
+        $previous = (string) ini_set('zend.exception_ignore_args', '0');
+
+        try {
+            $client->checkComment([]);
+            self::fail('Expected an AkismetException.');
+        } catch (AkismetException $exception) {
+            self::assertLessThan(500, strlen($exception->getMessage()));
+            $frames = array_filter(
+                $exception->getTrace(),
+                static fn (array $frame): bool => ($frame['class'] ?? '') === Akismet::class
+            );
+            self::assertNotEmpty($frames);
+            self::assertNotEmpty(array_filter(array_column($frames, 'args')));
+            self::assertStringNotContainsString('key123', print_r(array_column($frames, 'args'), true));
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous);
+        }
+        self::assertStringNotContainsString('key123', print_r(new Akismet('key123', 'https://example.com'), true));
+    }
+
+    public function testTheRequestDoesNotDependOnThePhpConfiguration(): void
+    {
+        $previous = (string) ini_set('arg_separator.output', '&amp;');
+
+        try {
+            $this->client(200, 'false')->checkComment(['user_ip' => '1.2.3.4']);
+        } finally {
+            ini_set('arg_separator.output', $previous);
+        }
+
+        self::assertSame('key123', $this->requests[0]['data']['api_key'] ?? null);
     }
 }

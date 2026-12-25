@@ -126,7 +126,7 @@ $akismet->submitHam($commentData); // bool
 
 ### Error handling
 
-All three methods throw `AkismetException` on network failure, non-200 HTTP status, or invalid API response.
+Every method throws `AkismetException` on network failure, non-200 HTTP status, or any answer other than the ones documented for the endpoint: a key refused during a comment check is an error, never "not spam". `submitSpam()` and `submitHam()` return `true` or throw.
 
 ```php
 try {
@@ -147,11 +147,17 @@ try {
 
 | Code | Meaning |
 |---|---|
-| 10001 | API key revoked |
-| 10002 | API key invalid |
-| 10003 | API key not set |
-| 30001 | Account is suspended |
-| 30002 | Account has reached API quota limit |
+| 10001 | Expired Yahoo! Small Business API key |
+| 10003 | The Personal subscription must be upgraded |
+| 10005 | The API key may be in use by someone else |
+| 10006 | Subscription suspended: improper use |
+| 10009 | Subscription suspended: overuse |
+| 10010 | Subscription suspended: inappropriate use |
+| 10011 | The subscription must be upgraded: high usage |
+| 10402 | API key suspended for non-payment |
+| 10403 | The owner of the key revoked the access of the site |
+| 10404 | The site is not in the list allowed to use the key |
+| 30001 | The Personal subscription must be upgraded based on its usage |
 
 See the full list at [akismet.com/developers/detailed-docs/errors](https://akismet.com/developers/detailed-docs/errors/).
 

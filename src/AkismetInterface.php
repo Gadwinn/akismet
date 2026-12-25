@@ -74,7 +74,7 @@ interface AkismetInterface
      * as possible so Akismet can learn from its mistakes.
      *
      * @param array<string, mixed> $commentData Same data structure as checkComment()
-     * @return bool True if the submission was successful
+     * @return bool Always true: a refused submission throws
      * @throws AkismetException When the API request fails
      *
      * @see https://akismet.com/developers/submit-spam-missed-spam/
@@ -91,7 +91,7 @@ interface AkismetInterface
      * as possible so Akismet can learn from its mistakes.
      *
      * @param array<string, mixed> $commentData Same data structure as checkComment()
-     * @return bool True if the submission was successful
+     * @return bool Always true: a refused submission throws
      * @throws AkismetException When the API request fails
      *
      * @see https://akismet.com/developers/submit-ham-false-positives/
