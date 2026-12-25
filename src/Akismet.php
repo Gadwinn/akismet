@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace G\Akismet;
 
+use CurlHandle;
+use SensitiveParameter;
+
 /**
  * Akismet spam detection service implementation.
  *
@@ -20,25 +23,26 @@ class Akismet implements AkismetInterface
     private const API_BASE_URL = 'https://rest.akismet.com/1.1/';
 
     /**
-     * Expected API response for a valid key.
+     * Answers of the API to a key verification.
      */
     private const RESPONSE_VALID = 'valid';
+    private const RESPONSE_INVALID = 'invalid';
 
     /**
-     * Expected API response when a comment is spam.
+     * Answers of the API to a comment check.
      */
     private const RESPONSE_SPAM = 'true';
-
+    private const RESPONSE_HAM = 'false';
     /**
      * Expected API response when a submission (spam or ham) is accepted.
      */
-    private const RESPONSE_THANKS = 'Thanks for making the web a better place';
+    private const RESPONSE_THANKS = 'Thanks for making the web a better place.';
 
     /**
-     * Bodies of a successful answer other than a submission.
+     * Longest answer read, headers included, and longest extract of it in a message.
      */
-    private const KNOWN_RESPONSES = ['true', 'false', 'valid', 'invalid'];
-
+    private const MAX_RESPONSE_LENGTH = 65536;
+    private const MAX_EXTRACT_LENGTH = 200;
     private const TIMEOUT = 30;
     private const CONNECT_TIMEOUT = 10;
 
@@ -75,11 +79,24 @@ class Akismet implements AkismetInterface
      * @param string $blogUrl The front page URL of your site (must include http://)
      * @param non-empty-string $userAgent User agent string for your application
      */
-    public function __construct(string $apiKey, string $blogUrl, string $userAgent = 'PHP Akismet Client')
-    {
+    public function __construct(
+        #[SensitiveParameter] string $apiKey,
+        string $blogUrl,
+        string $userAgent = 'PHP Akismet Client'
+    ) {
         $this->api_key = $apiKey;
         $this->blog_url = $blogUrl;
         $this->user_agent = $userAgent;
+    }
+
+    /**
+     * Keeps the API key out of var_dump() and print_r().
+     *
+     * @return array<string, string>
+     */
+    public function __debugInfo(): array
+    {
+        return ['blog_url' => $this->blog_url, 'user_agent' => $this->user_agent];
     }
 
     /**
@@ -92,7 +109,7 @@ class Akismet implements AkismetInterface
             'blog' => $this->blog_url,
         ];
 
-        $response = $this->makeRequest('verify-key', $data);
+        $response = $this->makeRequest('verify-key', $data, [self::RESPONSE_VALID, self::RESPONSE_INVALID]);
 
         return trim($response['body']) === self::RESPONSE_VALID;
     }
@@ -110,7 +127,7 @@ class Akismet implements AkismetInterface
             'blog' => $this->blog_url,
         ]);
 
-        $response = $this->makeRequest('comment-check', $data);
+        $response = $this->makeRequest('comment-check', $data, [self::RESPONSE_SPAM, self::RESPONSE_HAM]);
 
         $isSpam = trim($response['body']) === self::RESPONSE_SPAM;
 
@@ -130,9 +147,9 @@ class Akismet implements AkismetInterface
             'blog' => $this->blog_url,
         ]);
 
-        $response = $this->makeRequest('submit-spam', $data);
+        $response = $this->makeRequest('submit-spam', $data, [self::RESPONSE_THANKS]);
 
-        return str_contains($response['body'], self::RESPONSE_THANKS);
+        return trim($response['body']) === self::RESPONSE_THANKS;
     }
 
     /**
@@ -148,9 +165,9 @@ class Akismet implements AkismetInterface
             'blog' => $this->blog_url,
         ]);
 
-        $response = $this->makeRequest('submit-ham', $data);
+        $response = $this->makeRequest('submit-ham', $data, [self::RESPONSE_THANKS]);
 
-        return str_contains($response['body'], self::RESPONSE_THANKS);
+        return trim($response['body']) === self::RESPONSE_THANKS;
     }
 
     /**
@@ -160,12 +177,13 @@ class Akismet implements AkismetInterface
      *
      * @param string $endpoint API endpoint
      * @param array<string, mixed> $data POST data
+     * @param list<string> $expected Answers this endpoint gives when it did its job
      * @return array{body: string, headers: array<string, string>} Response with 'body' and 'headers' keys
-     * @throws AkismetException When the request fails
+     * @throws AkismetException When the request fails, or for any other answer
      */
-    protected function makeRequest(string $endpoint, array $data): array
+    protected function makeRequest(string $endpoint, #[SensitiveParameter] array $data, array $expected): array
     {
-        $response = $this->send(self::API_BASE_URL . $endpoint, http_build_query($data));
+        $response = $this->send(self::API_BASE_URL . $endpoint, http_build_query($data, '', '&'));
 
         $httpCode = $response['status'];
         $body = $response['body'];
@@ -188,10 +206,11 @@ class Akismet implements AkismetInterface
             );
         }
 
-        // Akismet reports its own errors with a 200 status: only the body tells
-        if (!in_array(trim($body), self::KNOWN_RESPONSES, true) && !str_contains($body, self::RESPONSE_THANKS)) {
+        // Akismet reports its own errors with a 200 status: only the body tells.
+        // "invalid" to a comment check must not pass for "not spam".
+        if (!in_array(trim($body), $expected, true)) {
             throw new AkismetException(
-                'Invalid API response: ' . $body,
+                'Invalid API response: ' . substr($body, 0, self::MAX_EXTRACT_LENGTH),
                 0,
                 null,
                 $debugHelp,
@@ -215,7 +234,7 @@ class Akismet implements AkismetInterface
      * @return array{status: int, headers: string, body: string} Status code, raw header block and body
      * @throws AkismetException When the request cannot be completed
      */
-    protected function send(string $url, string $postData): array
+    protected function send(string $url, #[SensitiveParameter] string $postData): array
     {
         $ch = curl_init();
 
@@ -223,11 +242,18 @@ class Akismet implements AkismetInterface
             throw new AkismetException('Failed to initialize cURL');
         }
 
+        $response = '';
+
         curl_setopt_array($ch, [
             CURLOPT_URL => $url,
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $postData,
-            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_WRITEFUNCTION => static function (CurlHandle $ch, string $chunk) use (&$response): int {
+                $response .= $chunk;
+
+                // Fewer bytes than received: cURL gives up
+                return strlen($response) > self::MAX_RESPONSE_LENGTH ? 0 : strlen($chunk);
+            },
             CURLOPT_HEADER => true,
             CURLOPT_USERAGENT => $this->user_agent,
             CURLOPT_TIMEOUT => self::TIMEOUT,
@@ -236,9 +262,7 @@ class Akismet implements AkismetInterface
             CURLOPT_SSL_VERIFYHOST => 2,
         ]);
 
-        $response = curl_exec($ch);
-
-        if (!is_string($response)) {
+        if (curl_exec($ch) === false) {
             throw new AkismetException('cURL error: ' . curl_error($ch));
         }
 
